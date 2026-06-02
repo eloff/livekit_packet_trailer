@@ -1,0 +1,22 @@
+[package]
+name = "livekit_packet_trailer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "publisher"
+path = "src/main.rs"
+
+[dependencies]
+# Match the versions the Foxglove SDK resolves to (these carry the packet-trailer
+# feature: `PacketTrailerFeatures` / `FrameMetadata.user_timestamp`).
+livekit = { version = "0.7.42", features = ["rustls-tls-native-roots"] }
+libwebrtc = "0.3.34"
+livekit-api = { version = "0.4.24", default-features = false, features = ["access-token"] }
+
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "signal"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+anyhow = "1.0"
+log = "0.4"
+env_logger = "0.11"
