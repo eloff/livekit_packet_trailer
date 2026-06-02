@@ -4,8 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>LiveKit packet-trailer decode repro</title>
-    <!-- livekit-client (UMD global: LivekitClient). Matches the SDK family (v2). -->
-    <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+    <!--
+      livekit-client (UMD global: LivekitClient). Pinned to 2.19.0 so it matches
+      the packet-trailer worker loaded below — the SDK and worker must be the
+      same version, and packet-trailer support landed in the 2.19.x family.
+    -->
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.19.0/dist/livekit-client.umd.min.js"></script>
     <style>
       :root { color-scheme: light dark; }
       body { font-family: system-ui, sans-serif; margin: 1.5rem; max-width: 1100px; }
@@ -31,11 +35,13 @@
     <h1>LiveKit packet-trailer decode repro — viewer</h1>
     <p style="font-size:0.9rem">
       Subscribes to the publisher's tracks and polls <code>inbound-rtp</code> stats.
-      Watch for the <b>gradient</b> track: <b>bytes/packets received climb but
-      <code>framesDecoded</code> stays at 0</b> (the browser decoder rejects the
-      encoded bitstream because of the appended <code>LKTS</code> packet trailer),
-      while <b>testcard</b> decodes normally. Re-run the publisher with
-      <code>--user-timestamp false</code> (or <code>--codec vp9</code>) and both decode.
+      With <b>Strip packet trailers</b> <i>off</i>, watch the <b>gradient</b> track:
+      <b>bytes/packets received climb but <code>framesDecoded</code> stays at 0</b>
+      (the browser decoder rejects the encoded bitstream because of the appended
+      <code>LKTS</code> packet trailer), while <b>testcard</b> decodes normally.
+      With <b>Strip packet trailers</b> <i>on</i> (the default), the livekit-client
+      <b>packet-trailer worker</b> removes the <code>LKTS</code> trailer off the
+      main thread before frames reach the decoder, so <b>gradient</b> decodes too.
     </p>
 
     <div class="row">
@@ -43,6 +49,10 @@
       <label>API key<input id="key" value="devkey" size="10" /></label>
       <label>API secret<input id="secret" value="secret" size="10" /></label>
       <label>Room<input id="room" value="packet-trailer-repro" size="20" /></label>
+      <label style="flex-direction: row; align-items: center; gap: 4px; font-size: 0.8rem">
+        <input id="ptworker" type="checkbox" checked />
+        Strip packet trailers (PT worker)
+      </label>
       <button id="connect">Connect</button>
       <button id="disconnect" disabled>Disconnect</button>
     </div>
@@ -72,6 +82,27 @@
 
     <script>
       const { Room, RoomEvent, Track } = LivekitClient;
+
+      // Packet-trailer worker shipped alongside the SDK. It runs the trailer
+      // extraction off the main thread, stripping the appended `LKTS` bytes from
+      // each encoded frame before they reach the decoder. Must be the SAME
+      // version as the livekit-client loaded in <head> above.
+      const PT_WORKER_URL =
+        "https://cdn.jsdelivr.net/npm/livekit-client@2.19.0/dist/livekit-client.pt.worker.js";
+
+      // `new Worker(crossOriginUrl)` is rejected by the same-origin policy even
+      // when the CDN sends `Access-Control-Allow-Origin: *`, so we boot a tiny
+      // same-origin worker that `importScripts()` the (classic) worker bundle —
+      // which IS allowed cross-origin.
+      function createPacketTrailerWorker() {
+        const boot = `importScripts(${JSON.stringify(PT_WORKER_URL)});`;
+        const url = URL.createObjectURL(
+          new Blob([boot], { type: "application/javascript" }),
+        );
+        const worker = new Worker(url);
+        URL.revokeObjectURL(url);
+        return worker;
+      }
 
       const $ = (id) => document.getElementById(id);
       const statusEl = $("status");
@@ -214,7 +245,16 @@
         setStatus("Minting token…");
         const token = await mintToken(apiKey, apiSecret, roomName, identity);
 
-        room = new Room({ adaptiveStream: false, dynacast: false });
+        const roomOptions = { adaptiveStream: false, dynacast: false };
+        if ($("ptworker").checked) {
+          // Configure the SDK's packet-trailer worker on the room. When the
+          // publisher advertises packet-trailer features, the SDK pipes each
+          // track's encoded frames through this worker to strip the `LKTS`
+          // trailer before the browser decoder sees them — so `gradient`
+          // decodes instead of stalling at 0 frames.
+          roomOptions.packetTrailer = { worker: createPacketTrailerWorker() };
+        }
+        room = new Room(roomOptions);
 
         room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
           if (track.kind !== Track.Kind.Video) return;
